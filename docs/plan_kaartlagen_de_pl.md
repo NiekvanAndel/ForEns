@@ -91,4 +91,6 @@ In het lagenmenu van de kaart staat bij temperatuur, vochtigheid en wind een sch
 frame `<stamp>_solid.png`: dezelfde kleuren, ondoorzichtig overal waar het veld
 gedefinieerd is (het eigen land van de regio). De fade zit in de PNG zelf, dus die
 tweede PNG moet uit de pipeline komen (`agroexact/detailcharts`, `webexport.export_frame`
-en `modal_app.upload_run`). Frames zonder solid-versie blijven vervaagd getekend.
+en `modal_app.upload_run`); die is nog niet gebouwd. Tot de pipeline `png_solid` in de
+framedocumenten zet, is de schakelaar verborgen. Frames zonder solid-versie blijven
+vervaagd getekend.

@@ -514,6 +514,9 @@ export function FullMap({
           onOpenChange={setLayersOpen}
           top={insets.top + space[2]}
           right={insets.right + 14}
+          // Offered only once the pipeline publishes the solid pictures; until then the
+          // switch would change nothing.
+          canSolid={fields.loops.some((l) => l.frames.some((f) => f.png_solid_url))}
         />
 
         {/* Both legends stand in the top-left corner, under the back button and on the

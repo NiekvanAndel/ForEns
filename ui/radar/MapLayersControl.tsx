@@ -18,7 +18,9 @@
  *
  * While a field layer is up, the card ends with one switch: whether the field fades out
  * where the regression is uncertain. It sits here rather than in the settings because
- * it is a question about the picture in front of the reader, answered by looking.
+ * it is a question about the picture in front of the reader, answered by looking. It
+ * is only offered once the pipeline publishes the solid pictures (`canSolid`): before
+ * that, flipping it would change nothing on the map.
  *
  * The card closes on a tap anywhere else on the map. A picker that stays open over
  * the thing it is picking for is a picker that has to be dismissed before the choice
@@ -97,15 +99,17 @@ export interface MapLayersControlProps {
   top: number;
   /** How far in from the right, so it clears the notch when the phone is on its side. */
   right: number;
+  /** Whether the layer on the map has frames without the fade to switch to. */
+  canSolid?: boolean;
 }
 
 export function MapLayersControl({
-  active, onSelect, open, onOpenChange, top, right,
+  active, onSelect, open, onOpenChange, top, right, canSolid = false,
 }: MapLayersControlProps) {
   const { palette, appearance } = useTheme();
   const { prefs, setPref } = usePrefs();
   const chrome = mapChrome(palette, appearance);
-  const fieldUp = fieldVariableOf(active) != null;
+  const fadeChoice = canSolid && fieldVariableOf(active) != null;
   // The card's own ink, dimmed. Taken from the chrome rather than the page palette:
   // this floats on the map, whose appearance is its own.
   const detailInk = chrome.dark ? 'rgba(242,247,252,.62)' : 'rgba(12,37,71,.58)';
@@ -213,7 +217,7 @@ export function MapLayersControl({
                 </View>
               );
             })}
-            {fieldUp ? (
+            {fadeChoice ? (
               <>
                 <View
                   style={{
