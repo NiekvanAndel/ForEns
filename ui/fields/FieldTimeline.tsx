@@ -23,13 +23,14 @@ import { radius, space, useTheme } from '../../theme';
 import { Text } from '../Text';
 import { Icon } from '../Icon';
 import { Scrubber } from '../radar/Scrubber';
-import { frameClock, type FieldFrame } from '../../core/fields';
+import { frameClock } from '../../core/fields';
+import type { TrackStep } from './useFields';
 import { usePrefs } from '../../state/prefs';
 import { ta } from '../../core/i18n';
 
 export interface FieldTimelineProps {
   /** Oldest first, as the track runs. */
-  frames: readonly FieldFrame[];
+  frames: readonly TrackStep[];
   index: number;
   onIndexChange: (index: number) => void;
   playing: boolean;
@@ -46,7 +47,7 @@ export const FIELD_CLOCKS_HEIGHT = 20;
 export function FieldClocks({
   frames, index, style,
 }: {
-  frames: readonly FieldFrame[];
+  frames: readonly TrackStep[];
   index: number;
   style?: ViewStyle;
 }) {

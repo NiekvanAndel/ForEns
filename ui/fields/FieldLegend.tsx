@@ -21,6 +21,13 @@
  * range — and there is no gradient primitive here that does not pull in a dependency.
  * At this size the slices are the same picture.
  *
+ * ## A note for a region that is behind
+ *
+ * Germany runs an hour behind the rest, so over the last hour of the loop its part of
+ * the map is empty. Under the strip a short line says how far it does reach ("Duitsland
+ * t/m 13:00"), so the empty country reads as a run that has not come in rather than as
+ * a broken layer.
+ *
  * Only the ends and the middle are labelled. The exact figure for the place a reader
  * cares about is the number in its bubble, not something to be eyeballed off a strip.
  */
@@ -48,9 +55,11 @@ export interface FieldLegendProps {
   top: number;
   /** How far in from the left, so it clears the notch when the phone is on its side. */
   left: number;
+  /** Lines under the strip, one per region that is behind the moment on screen. */
+  notes?: readonly { text: string; label: string }[];
 }
 
-export function FieldLegend({ legend, unit, top, left }: FieldLegendProps) {
+export function FieldLegend({ legend, unit, top, left, notes = [] }: FieldLegendProps) {
   const { palette, appearance } = useTheme();
   const { prefs } = usePrefs();
   const chrome = mapChrome(palette, appearance);
@@ -70,10 +79,10 @@ export function FieldLegend({ legend, unit, top, left }: FieldLegendProps) {
   const label = fieldUnitLabel(unit, prefs);
 
   return (
+    <View style={{ position: 'absolute', left, top, alignItems: 'flex-start', gap: 6 }}>
     <View
       style={[
         {
-          position: 'absolute', left, top,
           backgroundColor: chrome.bg,
           borderRadius: radius.tile,
           paddingVertical: 8, paddingHorizontal: 8,
@@ -111,6 +120,24 @@ export function FieldLegend({ legend, unit, top, left }: FieldLegendProps) {
           {shown(0)}
         </Text>
       </View>
+    </View>
+      {notes.map((note) => (
+        <View
+          key={note.text}
+          accessibilityLabel={note.label}
+          style={[
+            {
+              backgroundColor: chrome.bg, borderRadius: radius.tile,
+              paddingVertical: 4, paddingHorizontal: 8,
+            },
+            shadowFloat,
+          ]}
+        >
+          <Text variant="caption" color={chrome.ink} tabular>
+            {note.text}
+          </Text>
+        </View>
+      ))}
     </View>
   );
 }

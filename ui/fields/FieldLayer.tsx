@@ -1,5 +1,5 @@
 /**
- * The field overlays on the map.
+ * The field overlays on the map, one region at a time and the regions stacked.
  *
  * Every frame goes up as its own image source and stepping only flips which one is
  * opaque — the rule `RadarLayer` is built on, and the reason both loops animate without
@@ -22,6 +22,17 @@
  * underneath survives being covered. They are separate questions and this layer answers
  * both.
  *
+ * ## A band in the basemap per region
+ *
+ * The regions are drawn Germany, Poland, Benelux from the bottom up (`FIELD_REGIONS`), so
+ * the German strip shows the Benelux run. That order cannot rest on the order the frames
+ * happen to mount in — a region scrolled into view later would land on top — so each
+ * region gets an invisible anchor layer, mounted together and in order, and its frames
+ * are inserted under its own anchor. A region can then come and go without moving.
+ *
+ * Only regions whose box is on screen are mounted: every frame is a texture, and a
+ * reader looking at Zeeland has no use for Poland's.
+ *
  * ## Linear resampling
  *
  * Where radar uses `nearest`. The radar's cells are measurements and interpolating them
@@ -32,8 +43,17 @@
 import { memo, useMemo } from 'react';
 import { ImageSource, Layer } from '@maplibre/maplibre-react-native';
 import type { LngLat } from '@maplibre/maplibre-react-native';
-import { overlayBounds, type FieldFrame, type FieldManifest, type FieldSource } from '../../core/fields';
+import {
+  boundsInView, overlayBounds,
+  type FieldFrame, type FieldManifest, type FieldRegion, type FieldSource,
+} from '../../core/fields';
 import type { GeoBounds } from '../../core/radar';
+import type { MapView } from '../../core/radar/bubbles';
+import type { FieldRegionLayer, FieldSources } from './useFields';
+
+/** Slack around the viewport before a region is mounted, so a slow pan does not reveal
+ *  an empty edge before the region's frames have been put up. */
+const VIEW_MARGIN_PT = 120;
 
 /**
  * How opaque the visible frame is drawn (0.7, at the client's direction, 2026-09-15).
@@ -63,10 +83,57 @@ function cornersOf(b: GeoBounds): [LngLat, LngLat, LngLat, LngLat] {
   ];
 }
 
+export interface FieldLayersProps {
+  /** Bottom to top. */
+  layers: readonly FieldRegionLayer[];
+  sources: FieldSources;
+  /** The style layer the whole band goes under. */
+  beforeId?: string;
+  /** The map on screen; null mounts every region. */
+  view: MapView | null;
+}
+
+const anchorId = (region: FieldRegion) => `field-anchor-${region}`;
+const HIDDEN = { visibility: 'none' } as const;
+
+export function FieldLayers({ layers, sources, beforeId, view }: FieldLayersProps) {
+  return (
+    <>
+      {layers.map(({ region }) => (
+        <Layer
+          key={anchorId(region)}
+          type="background"
+          id={anchorId(region)}
+          beforeId={beforeId}
+          layout={HIDDEN}
+        />
+      ))}
+      {layers.map((layer) => {
+        const source = sources[layer.region];
+        if (!source) return null;
+        if (view && !boundsInView(view, layer.manifest.bounds_wgs84, VIEW_MARGIN_PT)) return null;
+        return (
+          <FieldLayer
+            key={layer.region}
+            region={layer.region}
+            manifest={layer.manifest}
+            frames={layer.frames}
+            active={layer.active}
+            source={source}
+            beforeId={anchorId(layer.region)}
+          />
+        );
+      })}
+    </>
+  );
+}
+
 export interface FieldLayerProps {
+  region: FieldRegion;
   manifest: FieldManifest;
   frames: readonly FieldFrame[];
-  /** The frame to show. Everything else stays mounted at zero opacity. */
+  /** The frame to show; none where the region has nothing for the moment. Everything
+   *  else stays mounted at zero opacity. */
   active: FieldFrame | undefined;
   source: FieldSource;
   /** The style layer to draw beneath, so the labels stay on top. Undefined draws on
@@ -74,7 +141,7 @@ export interface FieldLayerProps {
   beforeId?: string;
 }
 
-export function FieldLayer({ manifest, frames, active, source, beforeId }: FieldLayerProps) {
+export function FieldLayer({ region, manifest, frames, active, source, beforeId }: FieldLayerProps) {
   const { west, east, south, north } = overlayBounds(manifest);
   const corners = useMemo(
     () => cornersOf({ west, east, south, north }),
@@ -93,7 +160,7 @@ export function FieldLayer({ manifest, frames, active, source, beforeId }: Field
           // ground the regression had nothing to say about.
           return null;
         }
-        const id = `field-${manifest.variable}-${frame.time}`;
+        const id = `field-${region}-${manifest.variable}-${frame.time}`;
         return (
           <FrameOverlay
             key={id}

@@ -99,13 +99,15 @@ import { CumulativeLegend } from './CumulativeLegend';
 import { CumulativePanel } from './CumulativePanel';
 import { CumulativeTimeline } from './CumulativeTimeline';
 import { fieldVariableOf, MapLayersControl, type MapLayer } from './MapLayersControl';
-import { FieldLayer } from '../fields/FieldLayer';
+import { FieldLayers } from '../fields/FieldLayer';
 import { FieldBubbles } from '../fields/FieldBubbles';
 import { FieldLegend } from '../fields/FieldLegend';
 import { FieldPanel } from '../fields/FieldPanel';
 import { FIELD_CLOCKS_HEIGHT } from '../fields/FieldTimeline';
-import { useFields } from '../fields/useFields';
-import { detailchartsSource, sampleField } from '../../core/fields';
+import { useFields, type FieldSources } from '../fields/useFields';
+import {
+  boundsInView, detailchartsSource, frameClock as fieldClock, sampleRegions, type FieldRegion,
+} from '../../core/fields';
 import { CumulativeBubbles } from './CumulativeBubbles';
 import { useCumulative } from './useCumulative';
 import { useCumulativeReadings } from './useCumulativeReadings';
@@ -124,9 +126,18 @@ import { usePrefs } from '../../state/prefs';
 import type { SavedLocation } from '../../core/prefs';
 import { ta } from '../../core/i18n';
 
-/** The operational Detailcharts layers. Module-level, so the hook sees one source for
- *  the life of the app and its frame-document cache survives the map being reopened. */
-const fieldSource = detailchartsSource();
+/** The operational Detailcharts layers, one source per region. Module-level, so the
+ *  hook sees the same sources for the life of the app and their frame-document caches
+ *  survive the map being reopened. */
+const fieldSources: FieldSources = {
+  benelux: detailchartsSource({ region: 'benelux' }),
+  de: detailchartsSource({ region: 'de' }),
+  pl: detailchartsSource({ region: 'pl' }),
+};
+
+const REGION_NAME = {
+  benelux: 'regionBenelux', de: 'regionDe', pl: 'regionPl',
+} as const satisfies Record<FieldRegion, string>;
 
 /** The header, the curve and its axis. Animating a fixed maximum is what lets the
  *  fold be a height rather than a measurement; set too high, the first part of it
@@ -234,9 +245,16 @@ export function FullMap({
   const [view, setView] = useState<MapView | null>(null);
   const cumulative = useCumulative(nowcastCumulativeSource);
   const totals = layer === 'cumulative';
+  // The reader's own list, which is both what carries a bubble each and the order
+  // that settles an overlap.
+  const locations = prefs.locations;
+  // Every place a figure is printed for: a region's rasters are fetched only if one of
+  // these lies inside it.
+  const fieldPlaces = useMemo(() => [...locations, location], [locations, location]);
   // The three Detailcharts layers are one thing to this screen: a scalar field on a
-  // loop. Only the variable differs, so they share a hook, a panel and a legend.
-  const fields = useFields(fieldSource);
+  // loop, laid out over three regions. Only the variable differs, so they share a hook,
+  // a panel and a legend.
+  const fields = useFields(fieldSources, fieldPlaces);
   // A field sits deeper in the basemap than rain does — under the water as well — so
   // the two overlays this screen owns take their own depths. See `LAYER_DEPTH`.
   const fieldBeforeId = useWeatherBeforeId(LAYER_DEPTH.field);
@@ -244,9 +262,6 @@ export function FullMap({
   const fieldVariable = fieldVariableOf(layer);
   const showField = fieldVariable != null;
 
-  // The reader's own list, which is both what carries a bubble each and the order
-  // that settles an overlap.
-  const locations = prefs.locations;
   // -1 where the selected location is not in the list at all, which happens only with
   // an empty list and the built-in default standing in for it. Left as -1 rather than
   // clamped to 0: clamping would fill in the first location's bubble as if it were the
@@ -262,28 +277,45 @@ export function FullMap({
   );
   const reading = readings[selectedIndex] ?? SELECTED_PENDING;
 
-  // The field's value at each saved location for the frame on screen. Recomputed per
-  // frame, which is a handful of array lookups: the expensive part is the raster, and
-  // that is fetched once per frame by the hook.
+  // The field's value at each saved location for the moment on screen, read from
+  // whichever region is drawn there. Recomputed per step, which is a handful of array
+  // lookups: the expensive part is the raster, and that is fetched once by the hook.
   const fieldValues = useMemo(
     () =>
-      fields.manifest && fields.values
-        ? locations.map((l) => sampleField(fields.manifest!, fields.values!, l.lat, l.lon))
-        : locations.map(() => null),
-    [fields.manifest, fields.values, locations]
+      locations.map((l) => sampleRegions(fields.loops, fields.time, l.lat, l.lon, fields.rasterOf)),
+    [fields.loops, fields.time, fields.rasterOf, locations]
   );
   // The selected location's value per frame, for the chart. Numbers, never the rasters:
   // a development build logs every changed prop, and React walks a typed array element
   // by element — 19 rasters of ~155k values froze the app.
   const fieldSeries = useMemo(
     () =>
-      fields.manifest
-        ? fields.frameValues.map((v) =>
-            v ? sampleField(fields.manifest!, v, location.lat, location.lon) : null
+      fields.loops.length
+        ? fields.frames.map((step) =>
+            sampleRegions(
+              fields.loops, Date.parse(step.time), location.lat, location.lon, fields.rasterOf
+            )
           )
         : EMPTY_SERIES,
-    [fields.manifest, fields.frameValues, location.lat, location.lon]
+    [fields.loops, fields.frames, fields.rasterOf, location.lat, location.lon]
   );
+  // A region that is behind the moment on screen — Germany, over the last hour — and in
+  // view, so its empty land is explained under the legend.
+  const fieldNotes = fields.behind
+    .filter((b) => {
+      const loop = fields.loops.find((l) => l.region === b.region);
+      return loop && (!view || boundsInView(view, loop.manifest.bounds_wgs84));
+    })
+    .map((b) => {
+      const fill = (template: string) =>
+        template
+          .replace('{region}', ta(REGION_NAME[b.region], prefs.lang))
+          .replace('{time}', fieldClock({ time: b.until }));
+      return {
+        text: fill(ta('fieldBehind', prefs.lang)),
+        label: fill(ta('fieldBehindLabel', prefs.lang)),
+      };
+    });
   // Only a panel with a curve in it has anything to fold. While the totals are still
   // loading — or cannot be built at all — the panel is a single line of explanation,
   // and a grabber over it would promise a drag that does nothing.
@@ -402,12 +434,14 @@ export function FullMap({
           overlay={
             showField && fields.manifest && fieldVariable ? (
               <>
-                <FieldLayer
-                  manifest={fields.manifest}
-                  frames={fields.overlayFrames}
-                  active={fields.frame}
-                  source={fieldSource}
+                <FieldLayers
+                  // Remounted once the style resolves where the band goes, so the
+                  // region anchors are put in the right place rather than moved.
+                  key={fieldBeforeId ?? 'top'}
+                  layers={fields.layers}
+                  sources={fieldSources}
                   beforeId={fieldBeforeId}
+                  view={view}
                 />
                 <FieldBubbles
                   variable={fieldVariable}
@@ -494,6 +528,7 @@ export function FullMap({
             unit={fields.manifest.unit}
             top={legendTop}
             left={legendLeft}
+            notes={fieldNotes}
           />
         ) : null}
       </View>

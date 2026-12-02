@@ -23,15 +23,15 @@ import { Text } from '../Text';
 import { FieldClocks, FieldTimeline } from './FieldTimeline';
 import { CHART_LEFT, FieldChart } from './FieldChart';
 import type { SavedLocation } from '../../core/prefs';
-import type { FieldFrame, FieldManifest } from '../../core/fields';
-import type { FieldStatus } from './useFields';
+import type { FieldManifest } from '../../core/fields';
+import type { FieldStatus, TrackStep } from './useFields';
 import { usePrefs } from '../../state/prefs';
 import { ta } from '../../core/i18n';
 
 export interface FieldPanelProps {
   status: FieldStatus;
   manifest: FieldManifest | null;
-  frames: readonly FieldFrame[];
+  frames: readonly TrackStep[];
   index: number;
   onIndexChange: (index: number) => void;
   playing: boolean;

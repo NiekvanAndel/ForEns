@@ -15,11 +15,12 @@ import { useTheme } from '../../theme';
 import { Text } from '../Text';
 import {
   fieldValueIn, frameIndexAt, stationValueFor,
-  type FieldFrame, type FieldManifest, type FieldVariable,
+  type FieldManifest, type FieldVariable,
 } from '../../core/fields';
 import type { SavedLocation } from '../../core/prefs';
 import { usePrefs } from '../../state/prefs';
 import { useStationRange } from '../../state/stations';
+import type { TrackStep } from './useFields';
 
 /** Room on the left for the min/max labels, and a little on the right for the dot. */
 export const CHART_LEFT = 30;
@@ -46,7 +47,7 @@ const utcDay = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 export interface FieldChartProps {
   variable: FieldVariable;
   manifest: FieldManifest;
-  frames: readonly FieldFrame[];
+  frames: readonly TrackStep[];
   /** Per frame, in the manifest's unit. Numbers only — see `fieldSeries` in FullMap. */
   mapValues: readonly (number | null)[];
   index: number;

@@ -1,30 +1,31 @@
 /**
- * The field layer: which variable is up, which frame is on screen, and what it holds.
+ * The field layer: which variable is up, which moment is on screen, and what each
+ * region holds at that moment.
  *
- * Owns the manifest, the play head over the frames, and the value rasters behind every
- * number the layer prints. The map mounts all the overlays at once and the play head
- * only flips which one is opaque — the rule `RadarLayer` is built on — so nothing here
- * is loaded while the slider is being dragged.
+ * Detailcharts runs three domains — Benelux, Germany and Poland — each with its own
+ * manifest, cadence and rasters. To this hook they are one layer on one slider: the
+ * track is every frame time of every region (`mergedTrack`), and at each step a region
+ * shows its own frame for that moment or nothing (`regionFrameAt`). Germany is hourly
+ * and an hour behind, so it drops out of the last hour of the loop; that is the
+ * behaviour asked for, not a gap.
+ *
+ * The map mounts every admitted overlay at once and the play head only flips which one
+ * is opaque — the rule `RadarLayer` is built on — so nothing is loaded while the slider
+ * is being dragged.
  *
  * ## The loop opens on the newest frame and plays forwards
  *
  * Every frame is in the past: this is observation, not forecast. So the slider runs
  * oldest-left to newest-right, the loop opens on the right-hand end — the most recent
- * thing there is, which is what a reader opening a weather map wants first — and
- * playing wraps back to the start. The same shape as the radar loop minus its forecast
- * half, which is why there is no boundary marker on the track.
+ * thing there is — and playing wraps back to the start. The slider waits until every
+ * region has answered, so it does not open on a track that then grows under the thumb.
  *
- * ## Every raster, not only the one on screen
+ * ## Rasters only where a location is
  *
- * The bubbles print a number for each saved location *at the frame on screen*, so a
- * loop that plays wants a raster per frame. The active one is fetched first and the
- * rest fill in behind it, so the first pass of the loop is the only one that can be
- * short of a number.
- *
- * This is also the clearest argument for the point endpoint the contract anticipates:
- * to put one figure in one bubble the app is pulling down a whole country's raster per
- * frame. Behind the `FieldSource` interface that swap changes this file and nothing
- * else.
+ * The value rasters exist to print a number in a bubble, so a region's rasters are
+ * fetched only when one of the reader's locations lies inside its box. Its overlays are
+ * still admitted in the same order, a beat apart, so MapLibre fetches the frame on
+ * screen first rather than the whole loop in one burst.
  *
  * ## The layer is off until it is asked for
  *
@@ -34,8 +35,10 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  FieldsUnavailable, orderedFrames,
-  type FieldFrame, type FieldManifest, type FieldSource, type FieldVariable,
+  FIELD_REGIONS, FieldsUnavailable, framesOnTrack, mergedTrack, orderedFrames, regionCovers,
+  regionFrameAt,
+  type FieldFrame, type FieldManifest, type FieldRegion, type FieldSource, type FieldVariable,
+  type RegionLoop,
 } from '../../core/fields';
 
 /**
@@ -47,147 +50,225 @@ import {
  */
 export const FIELD_PLAY_INTERVAL_MS = 600;
 
-/** Frames (PNG + raster) loading at once. */
-const FRAMES_PARALLEL = 2;
+/** Frames (PNG + raster) loading at once, over all regions. */
+const FRAMES_PARALLEL = 3;
+
+/** The pause between admitting two overlays of a region whose rasters are not wanted:
+ *  nothing else paces them, and admitting a whole loop at once loses the order. */
+const OVERLAY_PACE_MS = 120;
 
 export type FieldStatus = 'off' | 'loading' | 'ready' | 'unavailable' | 'error';
+
+type RegionStatus = Exclude<FieldStatus, 'off'>;
+
+/** One step of the slider. Only the time: which frame it is differs per region. */
+export interface TrackStep {
+  time: string;
+}
+
+/** One region as the map draws it. */
+export interface FieldRegionLayer {
+  region: FieldRegion;
+  manifest: FieldManifest;
+  /** The frames the queue has admitted, oldest first: only these go on the map. */
+  frames: FieldFrame[];
+  /** The frame on screen, or undefined where this region has nothing for the moment. */
+  active: FieldFrame | undefined;
+}
+
+/** A region that has frames, but none for the moment on screen because it is behind. */
+export interface FieldRegionBehind {
+  region: FieldRegion;
+  /** Its newest frame, UTC ISO. */
+  until: string;
+}
+
+export type FieldSources = Partial<Record<FieldRegion, FieldSource>>;
 
 export interface FieldLayerState {
   /** The variable on the map, or null while the layer is off. */
   variable: FieldVariable | null;
   setVariable: (variable: FieldVariable | null) => void;
   status: FieldStatus;
+  /** The top region's manifest: the legend, the unit and the label. The regions publish
+   *  one scale, so any of them would do; the top one is the one most often in view. */
   manifest: FieldManifest | null;
-  /** Oldest first, which is the order the track runs in. */
-  frames: FieldFrame[];
+  /** Every region that loaded, bottom to top. */
+  loops: RegionLoop[];
+  /** The slider's steps, oldest first. */
+  frames: TrackStep[];
   index: number;
   setIndex: (index: number) => void;
-  /** The frame on screen. */
-  frame: FieldFrame | undefined;
+  /** The moment on screen, epoch ms; NaN while there is none. */
+  time: number;
   playing: boolean;
   togglePlay: () => void;
-  /** The active frame's raster, once it has arrived. */
-  values: Uint16Array | null;
-  /** The frames the queue has admitted, in track order: only these go on the map, so
-   *  MapLibre downloads a PNG when its frame's turn comes rather than all at once. */
-  overlayFrames: FieldFrame[];
-  /** Every frame's raster, aligned with `frames`; null until it has arrived. */
-  frameValues: (Uint16Array | null)[];
-  /** Seconds the server asked us to wait, when it says the layers are not built. */
+  /** Bottom to top, as they are drawn. */
+  layers: FieldRegionLayer[];
+  /** Regions that are behind the moment on screen. */
+  behind: FieldRegionBehind[];
+  /** A region's raster for a frame, once it has arrived. Changes identity as rasters
+   *  arrive, so a memo on it recomputes. */
+  rasterOf: (region: FieldRegion, frame: FieldFrame) => Uint16Array | null;
+  /** Seconds the server asked us to wait, when no region is built. */
   retryAfterSec: number | null;
 }
 
-export function useFields(source: FieldSource): FieldLayerState {
+const key = (region: FieldRegion, variable: FieldVariable, frame: FieldFrame) =>
+  `${region}/${variable}/${frame.time}`;
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+export function useFields(
+  sources: FieldSources,
+  /** The reader's locations: a region's rasters are fetched only if one is inside it. */
+  locations: readonly { lat: number; lon: number }[]
+): FieldLayerState {
   const [variable, setVariableState] = useState<FieldVariable | null>(null);
-  const [status, setStatus] = useState<FieldStatus>('off');
-  const [manifest, setManifest] = useState<FieldManifest | null>(null);
-  const [frames, setFrames] = useState<FieldFrame[]>([]);
+  const [loopMap, setLoopMap] = useState<Partial<Record<FieldRegion, RegionLoop>>>({});
+  const [statuses, setStatuses] = useState<Partial<Record<FieldRegion, RegionStatus>>>({});
+  const [retries, setRetries] = useState<Partial<Record<FieldRegion, number>>>({});
   const [index, setIndex] = useState(0);
   const [playing, setPlaying] = useState(false);
   const [rasters, setRasters] = useState<ReadonlyMap<string, Uint16Array>>(new Map());
-  const [retryAfterSec, setRetryAfterSec] = useState<number | null>(null);
   const [admitted, setAdmitted] = useState<ReadonlySet<string>>(new Set());
+
+  const regions = useMemo(
+    () => FIELD_REGIONS.filter((r) => sources[r] != null),
+    [sources]
+  );
 
   const setVariable = useCallback((next: FieldVariable | null) => {
     setVariableState(next);
     setPlaying(false);
-    if (next == null) {
-      setStatus('off');
-      setManifest(null);
-      setFrames([]);
-      setRetryAfterSec(null);
-    }
-    // The rasters are keyed by variable and frame, so switching variable does not
-    // invalidate what is already decoded — a reader flipping between temperature and
-    // humidity pays for each of them once.
+    setLoopMap({});
+    setStatuses({});
+    setRetries({});
+    // Dropped here rather than kept per variable: three regions of three variables is
+    // more than a phone should hold for a map that shows one. The sources keep their
+    // own bounded caches, so flipping back is a memory read, not a download.
+    setRasters(new Map());
+    setAdmitted(new Set());
   }, []);
 
-  // The manifest. Re-run on every variable change, and abandoned if the reader moves
-  // on before it lands: a late manifest setting frames for a layer that is no longer
-  // up would show the wrong variable's loop.
+  // The manifests, one per region, in parallel. Each lands on its own: a region that is
+  // down leaves the others standing. Abandoned if the reader moves on before they land.
   useEffect(() => {
     if (!variable) return;
     const controller = new AbortController();
     let cancelled = false;
-
-    setStatus('loading');
-    setRetryAfterSec(null);
-    source
-      .manifest(variable, controller.signal)
-      .then((next) => {
-        if (cancelled) return;
-        const ordered = orderedFrames(next);
-        setManifest(next);
-        setFrames(ordered);
-        // Open on the newest frame. Everything here is observation, so the newest is
-        // the one a reader means by "now".
-        setIndex(Math.max(0, ordered.length - 1));
-        setStatus('ready');
-      })
-      .catch((error: unknown) => {
-        if (cancelled) return;
-        if (error instanceof FieldsUnavailable) {
-          setRetryAfterSec(error.retryAfterSec);
-          setStatus('unavailable');
-        } else {
-          setStatus('error');
-        }
-      });
-
+    setStatuses(Object.fromEntries(regions.map((r) => [r, 'loading'])));
+    for (const region of regions) {
+      sources[region]!
+        .manifest(variable, controller.signal)
+        .then((manifest) => {
+          if (cancelled) return;
+          const loop: RegionLoop = { region, manifest, frames: orderedFrames(manifest) };
+          setLoopMap((current) => ({ ...current, [region]: loop }));
+          setStatuses((current) => ({ ...current, [region]: 'ready' }));
+        })
+        .catch((error: unknown) => {
+          if (cancelled) return;
+          if (error instanceof FieldsUnavailable) {
+            setRetries((current) => ({ ...current, [region]: error.retryAfterSec }));
+            setStatuses((current) => ({ ...current, [region]: 'unavailable' }));
+          } else {
+            setStatuses((current) => ({ ...current, [region]: 'error' }));
+          }
+        });
+    }
     return () => {
       cancelled = true;
       controller.abort();
     };
-  }, [variable, source]);
+  }, [variable, sources, regions]);
+
+  const settled = regions.every((r) => statuses[r] && statuses[r] !== 'loading');
+  const status: FieldStatus = !variable
+    ? 'off'
+    : !settled
+      ? 'loading'
+      : regions.some((r) => statuses[r] === 'ready')
+        ? 'ready'
+        : regions.some((r) => statuses[r] === 'unavailable')
+          ? 'unavailable'
+          : 'error';
+
+  // Only once every region has answered, so the track is final when the slider shows.
+  const loops = useMemo(
+    () => (status === 'ready' ? regions.flatMap((r) => (loopMap[r] ? [loopMap[r]] : [])) : []),
+    [status, regions, loopMap]
+  );
+  const track = useMemo(() => mergedTrack(loops), [loops]);
+  const frames = useMemo<TrackStep[]>(() => track.map((time) => ({ time })), [track]);
+
+  // Open on the newest step. Everything here is observation, so the newest is the one a
+  // reader means by "now".
+  useEffect(() => {
+    setIndex(Math.max(0, track.length - 1));
+  }, [track]);
 
   // The play head. Wraps, because the loop has no end to stop at.
   useEffect(() => {
-    if (!playing || frames.length < 2) return;
-    const id = setInterval(
-      () => setIndex((i) => (i + 1) % frames.length),
-      FIELD_PLAY_INTERVAL_MS
-    );
+    if (!playing || track.length < 2) return;
+    const id = setInterval(() => setIndex((i) => (i + 1) % track.length), FIELD_PLAY_INTERVAL_MS);
     return () => clearInterval(id);
-  }, [playing, frames.length]);
+  }, [playing, track.length]);
 
-  // The frame on screen, read by the loader below each time it picks the next frame,
-  // so moving the slider reorders the queue without restarting it.
-  const indexRef = useRef(index);
-  indexRef.current = index;
+  const safeIndex = Math.min(index, Math.max(0, track.length - 1));
+  const time = track.length ? Date.parse(track[safeIndex]!) : NaN;
 
-  // One queue for both halves of a frame: admitting it puts its PNG on the map (MapLibre
-  // starts that download) and fetches its raster here, so image and value arrive
-  // together instead of two downloads racing from opposite ends of the loop. Started
-  // once per manifest, never per slider step, so the download in flight is not aborted.
-  // The frame on screen first, then newest to oldest.
+  // Which regions want their rasters. Keyed on a string so a new array of the same
+  // locations does not restart the queue.
+  const wantedKey = loops
+    .filter((loop) => locations.some((l) => regionCovers(loop.manifest, l.lat, l.lon)))
+    .map((loop) => loop.region)
+    .join(',');
+
+  // Read by the loader each time it picks the next frame, so moving the slider
+  // reorders the queue without restarting it.
+  const timeRef = useRef(time);
+  timeRef.current = time;
+
+  // One queue over every region: admitting a frame puts its PNG on the map (MapLibre
+  // starts that download) and, where wanted, fetches its raster here. Started once per
+  // set of loops, never per slider step, so the download in flight is not aborted.
+  // The frames on screen first (top region first), then newest to oldest.
   useEffect(() => {
-    if (!variable || !manifest || status !== 'ready' || !frames.length) return;
+    if (!variable || !loops.length) return;
     const controller = new AbortController();
     let cancelled = false;
-    const key = (frame: FieldFrame) => `${variable}/${frame.time}`;
+    const wanted = new Set(wantedKey.split(','));
+    const items = loops.flatMap((loop) =>
+      framesOnTrack(loop, track).map((frame) => ({ loop, frame, at: Date.parse(frame.time) }))
+    );
+    const byNewest = [...items].sort((a, b) => b.at - a.at);
     // Claimed by a worker this pass. Per pass, so a frame aborted by a layer switch is
     // asked for again when the layer comes back; a repeat is a cache hit in the source.
     const taken = new Set<string>();
 
-    const next = (): FieldFrame | undefined => {
-      const take = (f: FieldFrame | undefined) =>
-        f && !taken.has(key(f)) ? f : undefined;
-      const active = take(frames[indexRef.current]);
-      if (active) return active;
-      for (let i = frames.length - 1; i >= 0; i--) {
-        const f = take(frames[i]);
-        if (f) return f;
+    const next = () => {
+      const t = timeRef.current;
+      for (let i = loops.length - 1; i >= 0; i--) {
+        const loop = loops[i]!;
+        const frame = regionFrameAt(loop, t);
+        if (frame && !taken.has(key(loop.region, variable, frame))) return { loop, frame };
       }
-      return undefined;
+      return byNewest.find((item) => !taken.has(key(item.loop.region, variable, item.frame)));
     };
 
     const worker = async () => {
-      for (let frame = next(); frame && !cancelled; frame = next()) {
-        const id = key(frame);
+      for (let item = next(); item && !cancelled; item = next()) {
+        const { loop, frame } = item;
+        const id = key(loop.region, variable, frame);
         taken.add(id);
         setAdmitted((current) => (current.has(id) ? current : new Set(current).add(id)));
+        if (!wanted.has(loop.region)) {
+          await sleep(OVERLAY_PACE_MS);
+          continue;
+        }
         try {
-          const values = await source.values(manifest, frame, controller.signal);
+          const values = await sources[loop.region]!.values(loop.manifest, frame, controller.signal);
           if (cancelled) return;
           setRasters((current) => new Map(current).set(id, values));
         } catch {
@@ -202,32 +283,56 @@ export function useFields(source: FieldSource): FieldLayerState {
       cancelled = true;
       controller.abort();
     };
-  }, [variable, manifest, status, frames, source]);
+  }, [variable, loops, track, wantedKey, sources]);
 
-  const frame = frames[index];
-  const frameValues = useMemo(
-    () => frames.map((f) => (variable && rasters.get(`${variable}/${f.time}`)) || null),
-    [frames, rasters, variable]
+  const layers = useMemo<FieldRegionLayer[]>(
+    () =>
+      variable
+        ? loops.map((loop) => ({
+            region: loop.region,
+            manifest: loop.manifest,
+            frames: loop.frames.filter((f) => admitted.has(key(loop.region, variable, f))),
+            active: Number.isFinite(time) ? regionFrameAt(loop, time) : undefined,
+          }))
+        : [],
+    [loops, admitted, variable, time]
   );
-  const overlayFrames = useMemo(
-    () => frames.filter((f) => admitted.has(`${variable}/${f.time}`)),
-    [frames, admitted, variable]
+
+  const behind = useMemo<FieldRegionBehind[]>(() => {
+    if (!Number.isFinite(time)) return [];
+    return loops.flatMap((loop) => {
+      const newest = loop.frames[loop.frames.length - 1];
+      if (!newest || regionFrameAt(loop, time) || Date.parse(newest.time) >= time) return [];
+      return [{ region: loop.region, until: newest.time }];
+    });
+  }, [loops, time]);
+
+  const rasterOf = useCallback(
+    (region: FieldRegion, frame: FieldFrame) =>
+      (variable && rasters.get(key(region, variable, frame))) || null,
+    [rasters, variable]
   );
+
+  const retryValues = regions
+    .filter((r) => statuses[r] === 'unavailable')
+    .map((r) => retries[r])
+    .filter((n): n is number => n != null);
 
   return {
     variable,
     setVariable,
     status,
-    manifest,
+    manifest: loops.length ? loops[loops.length - 1]!.manifest : null,
+    loops,
     frames,
-    index,
+    index: safeIndex,
     setIndex,
-    frame,
+    time,
     playing,
     togglePlay: useCallback(() => setPlaying((p) => !p), []),
-    values: (variable && frame && rasters.get(`${variable}/${frame.time}`)) || null,
-    retryAfterSec,
-    overlayFrames,
-    frameValues,
+    layers,
+    behind,
+    rasterOf,
+    retryAfterSec: retryValues.length ? Math.min(...retryValues) : null,
   };
 }
