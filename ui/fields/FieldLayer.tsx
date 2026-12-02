@@ -91,12 +91,14 @@ export interface FieldLayersProps {
   beforeId?: string;
   /** The map on screen; null mounts every region. */
   view: MapView | null;
+  /** Draw the pictures without the uncertainty fade (`Prefs.fieldFade` off). */
+  solid?: boolean;
 }
 
 const anchorId = (region: FieldRegion) => `field-anchor-${region}`;
 const HIDDEN = { visibility: 'none' } as const;
 
-export function FieldLayers({ layers, sources, beforeId, view }: FieldLayersProps) {
+export function FieldLayers({ layers, sources, beforeId, view, solid = false }: FieldLayersProps) {
   return (
     <>
       {layers.map(({ region }) => (
@@ -121,6 +123,7 @@ export function FieldLayers({ layers, sources, beforeId, view }: FieldLayersProp
             active={layer.active}
             source={source}
             beforeId={anchorId(layer.region)}
+            solid={solid}
           />
         );
       })}
@@ -139,9 +142,12 @@ export interface FieldLayerProps {
   /** The style layer to draw beneath, so the labels stay on top. Undefined draws on
    *  top of everything, which is what happens while the style is still loading. */
   beforeId?: string;
+  solid?: boolean;
 }
 
-export function FieldLayer({ region, manifest, frames, active, source, beforeId }: FieldLayerProps) {
+export function FieldLayer({
+  region, manifest, frames, active, source, beforeId, solid = false,
+}: FieldLayerProps) {
   const { west, east, south, north } = overlayBounds(manifest);
   const corners = useMemo(
     () => cornersOf({ west, east, south, north }),
@@ -153,14 +159,17 @@ export function FieldLayer({ region, manifest, frames, active, source, beforeId 
       {frames.map((frame) => {
         let url: string;
         try {
-          url = source.overlayUrl(manifest, frame);
+          url = source.overlayUrl(manifest, frame, solid);
         } catch {
           // A frame the source cannot draw is left out rather than mounted blank. On a
           // layer that fades out by design, a blank frame is indistinguishable from
           // ground the regression had nothing to say about.
           return null;
         }
-        const id = `field-${region}-${manifest.variable}-${frame.time}`;
+        // The picture is part of the id, so flipping the setting replaces each image
+        // source rather than asking MapLibre to swap a URL under a mounted one.
+        const picture = solid && frame.png_solid_url ? 'solid' : 'faded';
+        const id = `field-${region}-${manifest.variable}-${frame.time}-${picture}`;
         return (
           <FrameOverlay
             key={id}

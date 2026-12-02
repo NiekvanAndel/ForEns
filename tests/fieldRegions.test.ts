@@ -14,6 +14,7 @@ import {
   type DetailchartsFrameDoc, type FieldFrame, type FieldRegion, type RegionLoop,
 } from '../core/fields';
 import type { GeoBounds } from '../core/radar/types';
+import { DEFAULT_PREFS, mergePrefs } from '../core/prefs';
 
 const R = 6378137;
 const mx = (lon: number) => (R * lon * Math.PI) / 180;
@@ -260,5 +261,32 @@ describe('the regional sources', () => {
     expect(requested).toHaveLength(3);
     await source.values(manifest, manifest.frames[0]!);
     expect(requested).toHaveLength(4);
+  });
+});
+
+describe('the uncertainty fade as a setting', () => {
+  const withSolid = (stamp: string) => ({ ...doc('benelux', stamp), png_solid: `${stamp}_solid.png` });
+
+  it('fades by default, and remembers when it is switched off', () => {
+    expect(DEFAULT_PREFS.fieldFade).toBe(true);
+    expect(mergePrefs({ fieldFade: false }).fieldFade).toBe(false);
+    expect(mergePrefs({ fieldFade: 'no' }).fieldFade).toBe(true);
+  });
+
+  it('draws the solid twin when asked, and the faded picture otherwise', () => {
+    const manifest = manifestFromFrames([withSolid('20261202T1430Z'), doc('benelux', '20261202T1440Z')])!;
+    const source = detailchartsSource({ baseUrl: 'https://dc.test' });
+    const [solidFrame, oldFrame] = manifest.frames;
+    expect(solidFrame!.png_solid_url).toBe('20261202T1430Z_solid.png');
+    expect(source.overlayUrl(manifest, solidFrame!, true)).toBe(
+      'https://dc.test/temperature/20261202T1430Z_solid.png'
+    );
+    expect(source.overlayUrl(manifest, solidFrame!)).toBe(
+      'https://dc.test/temperature/20261202T1430Z.png'
+    );
+    // A frame from before the pipeline wrote a solid twin keeps its faded picture.
+    expect(source.overlayUrl(manifest, oldFrame!, true)).toBe(
+      'https://dc.test/temperature/20261202T1440Z.png'
+    );
   });
 });

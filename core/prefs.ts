@@ -225,6 +225,15 @@ export interface Prefs {
   shortModel: ShortModelPref;
   showSpread: boolean;
   /**
+   * Whether the field layers on the map fade out where the regression is uncertain.
+   *
+   * On by default: the fade is the layer's honest way of saying "few stations here".
+   * Off draws the published solid twin of each frame instead — the same colours,
+   * opaque wherever the field is defined — for a reader who wants the whole country
+   * coloured in. See `FieldSource.overlayUrl`.
+   */
+  fieldFade: boolean;
+  /**
    * Whether the significant-weather block appears on 'Nu' at all.
    *
    * The outer of the two layers: with it off there is no block and no notification
@@ -310,6 +319,7 @@ export const DEFAULT_PREFS: Prefs = {
   model: 'ecmwf',
   shortModel: 'nowcast',
   showSpread: true,
+  fieldFade: true,
   alertsEnabled: true,
   userAlerts: [],
   pushEnabled: false,
@@ -354,7 +364,7 @@ export function mergePrefs(stored: unknown): Prefs {
   take('model', oneOf('ecmwf', 'gfs', 'mix'));
   take('shortModel', oneOf('nowcast', 'radar'));
   for (const k of [
-    'useHarmonie', 'showSpread', 'alertsEnabled', 'pushEnabled',
+    'useHarmonie', 'showSpread', 'fieldFade', 'alertsEnabled', 'pushEnabled',
     'notifyRain', 'notifyWind', 'notifyFrost', 'quietHours',
   ] as const) {
     take(k, bool);

@@ -83,3 +83,12 @@ volgorde liggen.
 
 - Licentie eDWIN en bronvermelding IMGW, ČHMÚ, LHMT, DWD vóór een publieke release.
 - Geheugengebruik op een echte iPhone met Benelux + DE in beeld (~33 + 13 overlays).
+
+## Instelling: onzekerheid laten vervagen
+
+In het lagenmenu van de kaart staat bij temperatuur, vochtigheid en wind een schakelaar
+"Onzekerheid laten vervagen" (`Prefs.fieldFade`, standaard aan). Uit tekent de app per
+frame `<stamp>_solid.png`: dezelfde kleuren, ondoorzichtig overal waar het veld
+gedefinieerd is (het eigen land van de regio). De fade zit in de PNG zelf, dus die
+tweede PNG moet uit de pipeline komen (`agroexact/detailcharts`, `webexport.export_frame`
+en `modal_app.upload_run`). Frames zonder solid-versie blijven vervaagd getekend.

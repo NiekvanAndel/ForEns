@@ -442,6 +442,7 @@ export function FullMap({
                   sources={fieldSources}
                   beforeId={fieldBeforeId}
                   view={view}
+                  solid={!prefs.fieldFade}
                 />
                 <FieldBubbles
                   variable={fieldVariable}

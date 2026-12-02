@@ -24,7 +24,8 @@
  *    solid where the field is anchored by stations, gone where the regression is only
  *    extrapolating. So the map draws them at full opacity and lets the image decide
  *    where it stops. `manifest.fade` says what the thresholds were, for a UI that wants
- *    to explain itself.
+ *    to explain itself. Each frame also has a solid twin (`png_solid`), opaque wherever
+ *    the field is defined, for a reader who has switched the fade off.
  *  - **`source` says whether this is weather.** "measured" is the pipeline's own
  *    output; "synthetic" means frames were derived to build against, and the UI has to
  *    be able to say so out loud.
@@ -99,6 +100,9 @@ export interface FieldFrame {
   /** UTC ISO. */
   time: string;
   png_url: string;
+  /** The same picture without the uncertainty fade; absent on frames published before
+   *  the pipeline wrote one. */
+  png_solid_url?: string;
   values_url: string;
   /** Median posterior uncertainty over the drawn area, in the variable's unit. */
   uncertainty_median: number | null;
@@ -160,8 +164,10 @@ export class FieldsUnavailable extends Error {
 export interface FieldSource {
   /** One variable's manifest. Throws `FieldsUnavailable` while nothing is built. */
   manifest(variable: FieldVariable, signal?: AbortSignal): Promise<FieldManifest>;
-  /** What the map draws for a frame — whatever the map library can load. */
-  overlayUrl(manifest: FieldManifest, frame: FieldFrame): string;
+  /** What the map draws for a frame — whatever the map library can load. `solid` asks
+   *  for the picture without the uncertainty fade, where the frame has one; a frame
+   *  without one falls back to the faded picture rather than to nothing. */
+  overlayUrl(manifest: FieldManifest, frame: FieldFrame, solid?: boolean): string;
   /** The frame's value raster, decoded to the manifest's raw uint16. */
   values(manifest: FieldManifest, frame: FieldFrame, signal?: AbortSignal): Promise<Uint16Array>;
 }
@@ -461,6 +467,8 @@ export interface DetailchartsFrameDoc {
   generated_at: string;
   source: string;
   png: string;
+  /** `<stamp>_solid.png`, the picture without the uncertainty fade. */
+  png_solid?: string;
   values: string;
   projection: string;
   bounds_3857: [number, number, number, number];
@@ -572,6 +580,7 @@ export function manifestFromFrames(
     frames: kept.map((doc) => ({
       time: doc.time,
       png_url: doc.png,
+      ...(doc.png_solid ? { png_solid_url: doc.png_solid } : {}),
       values_url: doc.values,
       uncertainty_median: doc.stats?.uncertainty_median ?? null,
       coverage: doc.stats?.coverage ?? 0,
@@ -664,8 +673,8 @@ export function detailchartsSource(
       return manifest;
     },
 
-    overlayUrl(manifest, frame) {
-      return fileUrl(manifest, frame.png_url);
+    overlayUrl(manifest, frame, solid = false) {
+      return fileUrl(manifest, (solid && frame.png_solid_url) || frame.png_url);
     },
 
     async values(manifest, frame, signal) {

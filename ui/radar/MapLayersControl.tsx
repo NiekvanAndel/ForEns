@@ -16,6 +16,10 @@
  * station network measures. They answer different questions and a reader looking for
  * one is not browsing the other.
  *
+ * While a field layer is up, the card ends with one switch: whether the field fades out
+ * where the regression is uncertain. It sits here rather than in the settings because
+ * it is a question about the picture in front of the reader, answered by looking.
+ *
  * The card closes on a tap anywhere else on the map. A picker that stays open over
  * the thing it is picking for is a picker that has to be dismissed before the choice
  * can be seen.
@@ -26,6 +30,7 @@ import { Icon } from '../Icon';
 import { Text } from '../Text';
 import { MAP_CHROME_SIZE } from './RadarMap';
 import { mapChrome } from './mapStyle';
+import { Toggle } from '../settings/Controls';
 import type { FieldVariable } from '../../core/fields';
 import { usePrefs } from '../../state/prefs';
 import { ta, type AppStringKey } from '../../core/i18n';
@@ -98,8 +103,9 @@ export function MapLayersControl({
   active, onSelect, open, onOpenChange, top, right,
 }: MapLayersControlProps) {
   const { palette, appearance } = useTheme();
-  const { prefs } = usePrefs();
+  const { prefs, setPref } = usePrefs();
   const chrome = mapChrome(palette, appearance);
+  const fieldUp = fieldVariableOf(active) != null;
   // The card's own ink, dimmed. Taken from the chrome rather than the page palette:
   // this floats on the map, whose appearance is its own.
   const detailInk = chrome.dark ? 'rgba(242,247,252,.62)' : 'rgba(12,37,71,.58)';
@@ -207,6 +213,36 @@ export function MapLayersControl({
                 </View>
               );
             })}
+            {fieldUp ? (
+              <>
+                <View
+                  style={{
+                    height: 1, backgroundColor: palette.hairline,
+                    marginVertical: space[2], marginHorizontal: space[4],
+                  }}
+                />
+                <View
+                  style={{
+                    flexDirection: 'row', alignItems: 'center', gap: space[3],
+                    paddingVertical: space[2], paddingHorizontal: space[4],
+                  }}
+                >
+                  <View style={{ flex: 1 }}>
+                    <Text variant="label" weight="semibold" color={chrome.ink}>
+                      {ta('mapFieldFade', prefs.lang)}
+                    </Text>
+                    <Text variant="caption" color={detailInk}>
+                      {ta('mapFieldFadeDetail', prefs.lang)}
+                    </Text>
+                  </View>
+                  <Toggle
+                    on={prefs.fieldFade}
+                    onChange={(v) => setPref('fieldFade', v)}
+                    label={ta('mapFieldFade', prefs.lang)}
+                  />
+                </View>
+              </>
+            ) : null}
           </View>
         ) : null}
       </View>
